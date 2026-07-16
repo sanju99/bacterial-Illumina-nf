@@ -1,0 +1,8 @@
+# nextflow temporary directory
+work/
+
+# kraken database
+references/kraken2_db/
+
+# output directory
+results/
