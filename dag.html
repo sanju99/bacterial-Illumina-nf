@@ -40,12 +40,16 @@ flowchart TB
     v3(["FASTQC"])
     subgraph " "
     v4[" "]
-    v8[" "]
+    v14[" "]
     end
     v5(["FASTP"])
     v7(["KRAKEN2"])
+    v8(["EXTRACT_KRAKEN_READ_NAMES"])
+    v11(["EXTRACT_KRAKEN_READS"])
+    v13(["ALIGN_READS_SORT"])
     v1(( ))
     v6(( ))
+    v12(( ))
     v0 --> v1
     v1 --> v3
     v3 --> v4
@@ -53,6 +57,11 @@ flowchart TB
     v5 --> v6
     v6 --> v7
     v7 --> v8
+    v8 --> v6
+    v6 --> v11
+    v11 --> v12
+    v12 --> v13
+    v13 --> v14
 
 </pre>
 <script type="module">

@@ -1,0 +1,5 @@
+dependencies:
+    - python=3.13.13
+    - pandas
+    - numpy
+    - biopython

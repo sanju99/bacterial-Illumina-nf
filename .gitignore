@@ -1,8 +1,12 @@
 # nextflow temporary directory
 work/
+.nextflow/
+.nextflow*
 
 # kraken database
 references/kraken2_db/
 
 # output directory
 results/
+
+*.fastq.gz

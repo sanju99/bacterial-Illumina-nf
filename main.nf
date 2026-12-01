@@ -1,19 +1,14 @@
 nextflow.enable.dsl=2
 
-params.samplesheet = "${projectDir}/samplesheet.csv"
+params.outdir = "${projectDir}/results"
 params.reference = "${projectDir}/references/GCF_000006945.2_ASM694v2_genomic.fna"
 params.kraken_db = "${projectDir}/references/kraken2_db"
-params.outdir = "${projectDir}/results"
+params.taxid = 590 // Salmonella genus
 
 
 process FASTQC {
 
-    cpus 2
-    memory '4 GB'
-    time '1h'
-
     tag "$sample"
-    conda 'bioconda::fastqc'
 
     publishDir { "${params.outdir}/${sample}/fastqc" }, mode: 'copy'
 
@@ -32,12 +27,7 @@ process FASTQC {
 
 process FASTP {
 
-    cpus 2
-    memory '4 GB'
-    time '1h'
-
     tag "$sample"
-    conda 'bioconda::fastp'
 
     publishDir { "${params.outdir}/${sample}/fastp" }, mode: 'copy'
 
@@ -49,7 +39,8 @@ process FASTP {
       path("${sample}_R1.trim.fastq.gz"),
       path("${sample}_R2.trim.fastq.gz"),
       path("${sample}.html"),
-      path("${sample}.json")
+      path("${sample}.json"),
+      emit: trimmed_reads
 
     script:
     """
@@ -68,12 +59,7 @@ process FASTP {
 
 process KRAKEN2 {
 
-    cpus 4
-    memory '16 GB'
-    time '2h'
-
     tag "$sample"
-    conda 'bioconda::kraken2'
 
     publishDir { "${params.outdir}/${sample}/kraken2" }, mode: 'copy'
 
@@ -83,7 +69,8 @@ process KRAKEN2 {
     output:
     tuple val(sample),
       path("${sample}.kraken.classifications.gz"),
-      path("${sample}.report")
+      path("${sample}.report"),
+      emit: kraken_files
 
     script:
     """
@@ -101,37 +88,125 @@ process KRAKEN2 {
 }
 
 
-process EXTRACT_KRAKEN_READS {
+process EXTRACT_KRAKEN_READ_NAMES {
+
+    tag "$sample"
+
+    // don't publish the extracted file because it will be compressed in the next process, and only that should be published
+    publishDir(
+        { "${params.outdir}/${sample}/kraken2" },
+        mode: 'copy',
+        pattern: "*.unclassified.txt"
+    )
+
+    input:
+    tuple val(sample), path(classifications), path(report)
     
+    output:
+    tuple val(sample), path("${sample}.unclassified.txt"), path("${sample}.extracted.txt"), emit: names
+
+    script:
+    """
+    python ${projectDir}/scripts/extract_kraken_read_names.py \
+            -t ${params.taxid} \
+            -d ${params.kraken_db} \
+            -i ${classifications} \
+            -o ${sample}.extracted.txt \
+            --unclassified ${sample}.unclassified.txt \
+            --include-children \
+            --include-parents
+    """
 }
 
 
-// process BWA {
+process EXTRACT_KRAKEN_READS {
 
-//     tag "$sample"
+    tag "$sample"
 
-//     publishDir "${params.outdir}/bam", mode: "copy"
+    publishDir { "${params.outdir}/${sample}/kraken2" }, mode: 'copy'
 
-//     input:
-//     tuple val(sample), path(read1), path(read2)
+    input:
+    tuple val(sample), path(extracted_read_names), path(read1), path(read2)
 
-//     output:
-//     tuple val(sample), path("${sample}.bam")
+    output:
+    tuple val(sample), path("${sample}_R1.trim.classified.fastq.gz"), path("${sample}_R2.trim.classified.fastq.gz"), path("${sample}.extracted.txt.gz"), emit: reads
 
-//     script:
-//     """
-//     bwa mem index ${params.reference}
+    script:
+    """
+    seqtk subseq ${read1} ${extracted_read_names} | gzip -c > "${sample}_R1.trim.classified.fastq.gz"
+    seqtk subseq ${read2} ${extracted_read_names} | gzip -c > "${sample}_R2.trim.classified.fastq.gz"
+    
+    gzip -c ${extracted_read_names} > "${sample}.extracted.txt.gz"
+    """
 
-//     bwa mem \
-//       ${params.reference} \
-//       ${read1} ${read2} \
-//     | samtools sort \
-//       -o ${sample}.bam
+}
 
-//     samtools index ${sample}.bam
-//     """
-// }
+process ALIGN_READS_SORT {
 
+    tag "$sample"
+
+    publishDir "${params.outdir}/bam", mode: "copy"
+
+    input:
+    tuple val(sample), path(read1), path(read2)
+    path(reference)
+
+    output:
+    tuple val(sample), path("${sample}.bam")
+
+    script:
+    """
+    bwa index ${params.reference}
+
+    bwa mem ${params.reference} ${read1} ${read2} | samtools sort -o ${sample}.bam
+
+    samtools index ${sample}.bam
+    """
+}
+
+
+
+workflow {
+
+    samples = Channel
+        .fromPath(params.samplesheet)
+        .splitCsv(header:true)
+
+    reads = samples.map { row ->
+        tuple(
+            row.sample,
+            file(row.fastq_1),
+            file(row.fastq_2)
+        )
+    }
+
+    FASTQC(reads)
+
+    FASTP(reads)
+
+    trimmed_reads_ch = FASTP.out.map {sample, r1, r2, html, json -> tuple(sample, r1, r2)}
+
+    KRAKEN2(trimmed_reads_ch)
+
+    EXTRACT_KRAKEN_READ_NAMES(KRAKEN2.out.kraken_files)
+
+    // combine the file output of EXTRACT_KRAKEN_READ_NAMES with the fastp-trimmed FASTQ files to pass into EXTRACT_KRAKEN_READS
+    extracted_names_ch = EXTRACT_KRAKEN_READ_NAMES.out.names.map {
+        sample, unclassified, extracted ->
+        tuple(sample, extracted)
+    }
+    
+    extract_reads_input_ch = extracted_names_ch.join(trimmed_reads_ch)
+
+    EXTRACT_KRAKEN_READS(extract_reads_input_ch)
+
+    classified_reads_ch = EXTRACT_KRAKEN_READS.out.reads.map {
+        sample, read1, read2, extracted ->
+        tuple(sample, read1, read2)
+    }
+
+    ALIGN_READS_SORT(classified_reads_ch)
+}
 
 // process SNP_CALLING {
 
@@ -238,25 +313,4 @@ process EXTRACT_KRAKEN_READS {
 
 // }
 
-workflow {
 
-    samples = Channel
-        .fromPath(params.samplesheet)
-        .splitCsv(header:true)
-
-    reads = samples.map { row ->
-        tuple(
-            row.sample,
-            file(row.fastq_1),
-            file(row.fastq_2)
-        )
-    }
-
-    FASTQC(reads)
-
-    FASTP(reads)
-
-    trimmed_reads = FASTP.out.map {sample, r1, r2, html, json -> tuple(sample, r1, r2)}
-
-    KRAKEN2(trimmed_reads)
-}

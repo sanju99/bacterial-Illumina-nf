@@ -1,7 +1,8 @@
 import numpy as np
 import pandas as pd
-import glob, os, argparse, time
+import glob, os, argparse
 from Bio import Seq, SeqIO
+from pathlib import Path
 
 parser = argparse.ArgumentParser()
 
@@ -9,6 +10,7 @@ parser.add_argument("-t", "--taxid", dest='taxid', type=int, required=True, help
 parser.add_argument("-d", "--database", dest='db_name', type=str, required=True, help='Database name from which to get taxonomy')
 parser.add_argument("-i", "--input", dest="in_fName", type=str, required=True, help='Kraken classifications file')
 parser.add_argument("-o", "--output", dest='out_fName', type=str, required=True, help='File of read names to keep')
+parser.add_argument("--unclassified", dest='unclassified_out_fName', type=str, required=False, help='File of unclassified read names, if desired to keep')
 parser.add_argument("--include-children", dest='include_children', action='store_true', help='Include children taxa of the given taxid')
 parser.add_argument("--include-parents", dest='include_parents', action='store_true', help='Include parent taxa of the given taxid')
 
@@ -20,7 +22,8 @@ include_parents = cmd_line_args.include_parents
 
 in_fName = cmd_line_args.in_fName
 out_fName = cmd_line_args.out_fName
-
+unclassified_out_fName = cmd_line_args.unclassified_out_fName
+# out_path = Path(out_fName)
 
 def load_nodes_dmp(nodes_path):
     parent_map = {}
@@ -56,7 +59,7 @@ def get_child_taxids(taxid, child_map):
 
 
 # use the taxonomy map to get child and parent taxids of the argument taxid
-parent_map, child_map = load_nodes_dmp(f"{db_name}/taxonomy/nodes.dmp")
+parent_map, child_map = load_nodes_dmp(f"{db_name}/nodes.dmp")
 
 # use the functions to get all taxids
 if include_parents:
@@ -73,22 +76,18 @@ else:
 parent_taxids = get_parent_taxids(taxid, parent_map)
 child_taxids = get_child_taxids(taxid, child_map)
 
-if '.csv' in in_fName:
-    df_kraken_classifications = pd.read_csv(in_fName, compression='infer')
-else:
-    df_kraken_classifications = pd.read_csv(in_fName, sep='\t', header=None, compression='infer')
-
+df_kraken_classifications = pd.read_csv(in_fName, sep='\t', header=None)
 df_kraken_classifications.columns = ['Classified', 'ReadName', 'TaxID', 'Length', 'LCA_kmers']
+
+# save the unclassified reads
+if unclassified_out_fName is not None:
+    unclassified_read_names = df_kraken_classifications.query("Classified=='U'").ReadName.values
+    print(f"{len(unclassified_read_names)}/{len(df_kraken_classifications)} ({np.round(len(unclassified_read_names)/len(df_kraken_classifications)*100)}%) reads are unclassified")
+    pd.Series(unclassified_read_names).to_csv(unclassified_out_fName, sep='\t', header=None, index=False)
 
 # keep the argument taxid and children
 select_taxids = [taxid] + child_taxids + parent_taxids
 keep_reads = df_kraken_classifications.query("TaxID in @select_taxids")['ReadName']
 
 print(f"Keeping {len(keep_reads)}/{len(df_kraken_classifications)} ({np.round(len(keep_reads)/len(df_kraken_classifications)*100)}%) reads")
-
 keep_reads.to_csv(out_fName, sep='\t', header=None, index=False)
-
-# gzip the kraken classifications file
-if in_fName != in_fName.split('.')[0] + ".csv.gz":
-    df_kraken_classifications.to_csv(in_fName.split('.')[0] + ".csv.gz", compression='gzip', index=False)
-    os.remove(in_fName)
